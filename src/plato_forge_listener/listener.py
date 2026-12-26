@@ -52,6 +52,7 @@ class ForgeListener:
     def __init__(self, config: ListenerConfig = None):
         self.config = config or ListenerConfig()
         self._subscriptions: dict[str, Subscription] = {}
+        self._sub_counter = 0
         self._event_log: deque = deque(maxlen=self.config.max_buffer)
         self._dead_letter: deque = deque(maxlen=self.config.dead_letter_max)
         self._pending_ack: dict[str, ForgeEvent] = {}
@@ -59,7 +60,14 @@ class ForgeListener:
                       "dead_lettered": 0, "expired": 0}
 
     def subscribe(self, filter: EventFilter, handler: Callable, sub_id: str = "") -> str:
-        sid = sub_id or f"sub-{len(self._subscriptions)}-{int(time.time())}"
+        if sub_id:
+            sid = sub_id
+        else:
+            # The counter must be monotonic: deriving the id from the current
+            # subscription count let a new subscription reuse the id of a
+            # live one after an unrelated unsubscribe, silently replacing it.
+            sid = f"sub-{self._sub_counter}-{int(time.time())}"
+            self._sub_counter += 1
         self._subscriptions[sid] = Subscription(id=sid, filter=filter, handler=handler)
         return sid
 
@@ -113,6 +121,8 @@ class ForgeListener:
         return True
 
     def replay(self, event_type: str = "", since: float = 0.0, limit: int = 100) -> list[ForgeEvent]:
+        if not self.config.replay_enabled:
+            return []
         events = list(self._event_log)
         if event_type:
             events = [e for e in events if e.event_type == event_type]
@@ -133,7 +143,7 @@ class ForgeListener:
                 try:
                     sub.handler(event)
                     count += 1
-                except:
+                except Exception:
                     self._dead_letter.append(entry)
                     break
         return count
